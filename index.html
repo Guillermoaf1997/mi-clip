@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111827">
+<title>Mi Clip</title>
+<style>
+  :root{--bg:#0f172a;--card:#1e293b;--txt:#e2e8f0;--mut:#94a3b8;--acc:#22c55e;--wa:#25d366;--red:#ef4444;--bd:#334155}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+  .wrap{max-width:720px;margin:0 auto;padding:16px}
+  h1{font-size:1.4rem;margin:4px 0 16px;display:flex;justify-content:space-between;align-items:center}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px}
+  textarea,input{width:100%;background:#0b1220;color:var(--txt);border:1px solid var(--bd);border-radius:8px;padding:10px;font:inherit}
+  textarea{min-height:110px;resize:vertical}
+  button{border:0;border-radius:8px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer;background:#475569;color:#fff}
+  button.pri{background:var(--acc);color:#052e12}
+  button.wa{background:var(--wa);color:#052e12}
+  button.del{background:transparent;color:var(--red);padding:9px 8px}
+  button.sm{padding:6px 10px;font-size:.85rem}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
+  .mut{color:var(--mut);font-size:.85rem}
+  .item pre{white-space:pre-wrap;word-break:break-word;margin:0;font-family:inherit;max-height:220px;overflow:auto}
+  .drop{border:2px dashed var(--bd);border-radius:10px;padding:14px;text-align:center;color:var(--mut);margin-top:10px;cursor:pointer}
+  .drop.on{border-color:var(--acc);color:var(--acc)}
+  #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#020617;border:1px solid var(--bd);padding:10px 16px;border-radius:10px;opacity:0;transition:.25s;pointer-events:none}
+  #toast.show{opacity:1}
+  label{display:block;margin:10px 0 4px;font-size:.9rem}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📋 Mi Clip <span><button class="sm" id="btnRefresh" title="Recargar">⟳</button> <button class="sm" id="btnCfg" title="Ajustes">⚙</button></span></h1>
+
+  <!-- Configuración -->
+  <div class="card hidden" id="cfg">
+    <b>Configuración (solo la primera vez en cada dispositivo)</b>
+    <label>Usuario de GitHub</label><input id="cOwner" value="Guillermoaf1997">
+    <label>Repositorio privado de datos</label><input id="cRepo" value="mi-clip-datos">
+    <label>Token de GitHub</label><input id="cToken" type="password" placeholder="github_pat_...">
+    <div class="row"><button class="pri" id="btnSave">Guardar</button><button id="btnLogout">Borrar datos de este dispositivo</button></div>
+    <p class="mut">El token se guarda solo en este navegador. Nadie sin él puede ver tus clips.</p>
+  </div>
+
+  <!-- Nuevo clip -->
+  <div class="card" id="nuevo">
+    <textarea id="txt" placeholder="Pega aquí el texto… (Ctrl+Enter para guardar)"></textarea>
+    <div class="row">
+      <button class="pri" id="btnAdd">Guardar texto</button>
+      <button id="btnPaste">Pegar del portapapeles</button>
+    </div>
+    <div class="drop" id="drop">📄 Arrastra un PDF aquí o pulsa para elegirlo</div>
+    <input type="file" id="file" accept="application/pdf,.pdf" class="hidden" multiple>
+  </div>
+
+  <div id="list"></div>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const LS = { get:k=>{try{return localStorage.getItem(k)}catch(e){return null}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}, del:k=>{try{localStorage.removeItem(k)}catch(e){}} };
+let cfg = { owner:LS.get('mc_owner')||'', repo:LS.get('mc_repo')||'', token:LS.get('mc_token')||'' };
+const DIR = 'clips';
+
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),2200)}
+
+async function api(path, opts={}, raw=false){
+  const r = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/${path}`,{
+    ...opts,
+    headers:{Authorization:`Bearer ${cfg.token}`, Accept: raw?'application/vnd.github.raw':'application/vnd.github+json', ...(opts.headers||{})},
+    cache:'no-store'
+  });
+  if(!r.ok){ const e=new Error(r.status+' '+(await r.text()).slice(0,150)); e.status=r.status; throw e; }
+  return raw ? r.blob() : (r.status===204?null:r.json());
+}
+
+const b64text = s => { const by=new TextEncoder().encode(s); let bin=''; by.forEach(b=>bin+=String.fromCharCode(b)); return btoa(bin); };
+const b64file = f => new Promise((ok,ko)=>{const fr=new FileReader();fr.onload=()=>ok(fr.result.split(',')[1]);fr.onerror=ko;fr.readAsDataURL(f)});
+
+async function put(name, content){
+  await api(`contents/${DIR}/${name}`,{method:'PUT',body:JSON.stringify({message:'clip '+name,content})});
+}
+
+async function addText(){
+  const t=$('#txt').value; if(!t.trim()) return toast('No hay texto');
+  $('#btnAdd').disabled=true;
+  try{ await put(`${Date.now()}.txt`, b64text(t)); $('#txt').value=''; toast('Guardado ✓'); load(); }
+  catch(e){ toast('Error: '+e.message) } finally{ $('#btnAdd').disabled=false }
+}
+
+async function addFiles(files){
+  for(const f of files){
+    if(f.size>25*1024*1024){toast(f.name+': máx. 25 MB');continue}
+    const safe=f.name.replace(/[^\w.\-áéíóúñÁÉÍÓÚÑ ]/g,'_').replace(/ /g,'_');
+    toast('Subiendo '+f.name+'…');
+    try{ await put(`${Date.now()}__${safe}`, await b64file(f)); toast('Subido ✓'); }
+    catch(e){ toast('Error: '+e.message) }
+  }
+  load();
+}
+
+function fmtDate(ts){ const d=new Date(+ts); return d.toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }
+
+async function load(){
+  if(!cfg.token){ $('#cfg').classList.remove('hidden'); $('#list').innerHTML=''; return; }
+  const list=$('#list'); list.innerHTML='<p class="mut">Cargando…</p>';
+  let files;
+  try{ files = await api(`contents/${DIR}`); }
+  catch(e){ if(e.status===404){ list.innerHTML='<p class="mut">Aún no hay clips.</p>'; return; } list.innerHTML=`<p class="mut">Error: ${e.message}. Revisa ⚙ ajustes.</p>`; return; }
+  files = files.filter(f=>f.type==='file').sort((a,b)=>b.name.localeCompare(a.name));
+  if(!files.length){ list.innerHTML='<p class="mut">Aún no hay clips.</p>'; return; }
+  list.innerHTML='';
+  for(const f of files){
+    const ts=f.name.split(/[_.]/)[0];
+    const isTxt=f.name.endsWith('.txt');
+    const el=document.createElement('div'); el.className='card item';
+    if(isTxt){
+      el.innerHTML=`<div class="mut">📝 ${fmtDate(ts)}</div><pre>…</pre><div class="row">
+        <button class="pri sm" data-a="copy">Copiar</button><button class="wa sm" data-a="share">WhatsApp</button><span style="flex:1"></span><button class="del sm" data-a="del">Borrar</button></div>`;
+      api(`contents/${DIR}/${encodeURIComponent(f.name)}`,{},true).then(b=>b.text()).then(t=>{el._t=t; el.querySelector('pre').textContent=t;});
+    } else {
+      const nice=f.name.split('__').slice(1).join('__')||f.name;
+      el.innerHTML=`<div class="mut">📄 ${fmtDate(ts)} · ${(f.size/1024).toFixed(0)} KB</div><div style="margin-top:6px"><b></b></div><div class="row">
+        <button class="wa sm" data-a="sharef">Compartir</button><button class="sm" data-a="dl">Descargar</button><span style="flex:1"></span><button class="del sm" data-a="del">Borrar</button></div>`;
+      el.querySelector('b').textContent=nice; el._nice=nice;
+    }
+    el.addEventListener('click',e=>act(e.target.dataset.a,f,el));
+    list.appendChild(el);
+  }
+}
+
+async function getFile(f,el){
+  const blob=await api(`contents/${DIR}/${encodeURIComponent(f.name)}`,{},true);
+  return new File([blob], el._nice, {type:'application/pdf'});
+}
+
+async function act(a,f,el){
+  if(!a) return;
+  try{
+    if(a==='copy'){ await navigator.clipboard.writeText(el._t||''); toast('Copiado ✓'); }
+    if(a==='share'){
+      if(navigator.share){ await navigator.share({text:el._t||''}); }
+      else window.open('https://wa.me/?text='+encodeURIComponent(el._t||''),'_blank');
+    }
+    if(a==='sharef'){
+      toast('Preparando…'); const file=await getFile(f,el);
+      if(navigator.canShare && navigator.canShare({files:[file]})) await navigator.share({files:[file]});
+      else { download(file); toast('Este dispositivo no permite compartir; se ha descargado'); }
+    }
+    if(a==='dl'){ download(await getFile(f,el)); }
+    if(a==='del'){
+      if(!confirmDel(el)) return;
+      await api(`contents/${DIR}/${encodeURIComponent(f.name)}`,{method:'DELETE',body:JSON.stringify({message:'borrar '+f.name,sha:f.sha})});
+      el.remove(); toast('Borrado');
+    }
+  }catch(e){ if(e.name!=='AbortError') toast('Error: '+e.message); }
+}
+
+// Confirmación sin diálogos del navegador: primer toque arma, segundo borra
+function confirmDel(el){
+  const b=el.querySelector('[data-a=del]');
+  if(b._armed) return true;
+  b._armed=true; b.textContent='¿Seguro?'; setTimeout(()=>{b._armed=false;b.textContent='Borrar'},3000);
+  return false;
+}
+
+function download(file){ const u=URL.createObjectURL(file); const a=document.createElement('a'); a.href=u; a.download=file.name; a.click(); setTimeout(()=>URL.revokeObjectURL(u),5000); }
+
+// Eventos
+$('#btnAdd').onclick=addText;
+$('#txt').addEventListener('keydown',e=>{ if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)) addText(); });
+$('#btnPaste').onclick=async()=>{ try{ $('#txt').value+=await navigator.clipboard.readText(); }catch(e){ toast('Pega con Ctrl+V'); $('#txt').focus(); } };
+const drop=$('#drop');
+drop.onclick=()=>$('#file').click();
+$('#file').onchange=e=>{addFiles([...e.target.files]); e.target.value='';};
+['dragover','dragenter'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('on')}));
+['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('on')}));
+drop.addEventListener('drop',e=>addFiles([...e.dataTransfer.files]));
+$('#btnRefresh').onclick=load;
+$('#btnCfg').onclick=()=>$('#cfg').classList.toggle('hidden');
+$('#btnSave').onclick=()=>{
+  cfg={owner:$('#cOwner').value.trim(),repo:$('#cRepo').value.trim(),token:$('#cToken').value.trim()};
+  LS.set('mc_owner',cfg.owner);LS.set('mc_repo',cfg.repo);LS.set('mc_token',cfg.token);
+  $('#cfg').classList.add('hidden'); toast('Configurado ✓'); load();
+};
+$('#btnLogout').onclick=()=>{ ['mc_owner','mc_repo','mc_token'].forEach(LS.del); cfg={owner:'',repo:'',token:''}; $('#cToken').value=''; toast('Datos borrados'); load(); };
+if(cfg.owner) $('#cOwner').value=cfg.owner;
+if(cfg.repo) $('#cRepo').value=cfg.repo;
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden && cfg.token) load(); });
+load();
+</script>
+</body>
+</html>
