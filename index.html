@@ -27,6 +27,7 @@
   #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#020617;border:1px solid var(--bd);padding:10px 16px;border-radius:10px;opacity:0;transition:.25s;pointer-events:none}
   #toast.show{opacity:1}
   label{display:block;margin:10px 0 4px;font-size:.9rem}
+  .thumb{max-width:100%;max-height:240px;border-radius:8px;margin-top:8px;display:block}
   .hidden{display:none}
 </style>
 </head>
@@ -51,8 +52,8 @@
       <button class="pri" id="btnAdd">Guardar texto</button>
       <button id="btnPaste">Pegar del portapapeles</button>
     </div>
-    <div class="drop" id="drop">📄 Arrastra un PDF aquí o pulsa para elegirlo</div>
-    <input type="file" id="file" accept="application/pdf,.pdf" class="hidden" multiple>
+    <div class="drop" id="drop">📎 Arrastra archivos aquí (PDF, imágenes, Word, Excel…) o pulsa para elegirlos</div>
+    <input type="file" id="file" class="hidden" multiple>
   </div>
 
   <div id="list"></div>
@@ -102,6 +103,11 @@ async function addFiles(files){
   load();
 }
 
+const EXT={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',heic:'image/heic',txt:'text/plain',csv:'text/csv',doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',xls:'application/vnd.ms-excel',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',ppt:'application/vnd.ms-powerpoint',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',zip:'application/zip',mp3:'audio/mpeg',mp4:'video/mp4'};
+const ext=n=>(n.split('.').pop()||'').toLowerCase();
+const mime=n=>EXT[ext(n)]||'application/octet-stream';
+const isImg=n=>/^(png|jpe?g|gif|webp)$/.test(ext(n));
+function icon(n){const e=ext(n);if(isImg(n)||e==='heic')return'🖼️';if(e==='pdf')return'📄';if(/docx?|txt|odt/.test(e))return'📝';if(/xlsx?|csv|ods/.test(e))return'📊';if(/pptx?/.test(e))return'📽️';if(/mp3|mp4|m4a/.test(e))return'🎵';return'📎';}
 function fmtDate(ts){ const d=new Date(+ts); return d.toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }
 
 async function load(){
@@ -115,7 +121,7 @@ async function load(){
   list.innerHTML='';
   for(const f of files){
     const ts=f.name.split(/[_.]/)[0];
-    const isTxt=f.name.endsWith('.txt');
+    const isTxt=/^\d+\.txt$/.test(f.name);
     const el=document.createElement('div'); el.className='card item';
     if(isTxt){
       el.innerHTML=`<div class="mut">📝 ${fmtDate(ts)}</div><pre>…</pre><div class="row">
@@ -123,9 +129,10 @@ async function load(){
       api(`contents/${DIR}/${encodeURIComponent(f.name)}`,{},true).then(b=>b.text()).then(t=>{el._t=t; el.querySelector('pre').textContent=t;});
     } else {
       const nice=f.name.split('__').slice(1).join('__')||f.name;
-      el.innerHTML=`<div class="mut">📄 ${fmtDate(ts)} · ${(f.size/1024).toFixed(0)} KB</div><div style="margin-top:6px"><b></b></div><div class="row">
+      el.innerHTML=`<div class="mut">${icon(nice)} ${fmtDate(ts)} · ${(f.size/1024).toFixed(0)} KB</div><div style="margin-top:6px"><b></b></div><img class="thumb hidden"><div class="row">
         <button class="wa sm" data-a="sharef">Compartir</button><button class="sm" data-a="dl">Descargar</button><span style="flex:1"></span><button class="del sm" data-a="del">Borrar</button></div>`;
       el.querySelector('b').textContent=nice; el._nice=nice;
+      if(isImg(nice)) getFile(f,el).then(fl=>{const im=el.querySelector('.thumb'); im.src=URL.createObjectURL(fl); im.classList.remove('hidden');});
     }
     el.addEventListener('click',e=>act(e.target.dataset.a,f,el));
     list.appendChild(el);
@@ -134,7 +141,8 @@ async function load(){
 
 async function getFile(f,el){
   const blob=await api(`contents/${DIR}/${encodeURIComponent(f.name)}`,{},true);
-  return new File([blob], el._nice, {type:'application/pdf'});
+  if(!el._file) el._file=new File([blob], el._nice, {type:mime(el._nice)});
+  return el._file;
 }
 
 async function act(a,f,el){
